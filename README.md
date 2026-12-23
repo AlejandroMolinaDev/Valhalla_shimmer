@@ -178,7 +178,7 @@ mezcla, RT60 independiente de la frecuencia de muestreo, salida idéntica con bl
 guardado/restauración de estado, presets, A/B y patrones de llamada de FL Studio (bloques de 0
 muestras, bloques mayores que el máximo, re-`prepare`, instancias en paralelo, bypass).
 
-`NullTests` compara el motor con una copia congelada de referencia: en x86-64 deben coincidir **bit a
+`NullTests` compara el motor con una copia congelada de referencia: deben coincidir **bit a
 bit** en todos los modos, frecuencias y tamaños de bloque, también con automatización aleatoria.
 `NullTests` y `RealtimeSafetyTests` comprueban además que el hilo de audio nunca reserva memoria.
 `./build/tests/ab_bench` mide el consumo de CPU de ambos motores.

@@ -17,10 +17,6 @@
 #include "AllocationCounter.h"
 #include "EngineConversion.h"
 
-#if defined(__x86_64__) || defined(_M_X64)
-    #define AB_NULL_BIT_EXACT 1
-#endif
-
 namespace
 {
 
@@ -28,8 +24,6 @@ using ab::dsp::ColorMode;
 using ab::dsp::EngineParameters;
 using ab::dsp::PitchMode;
 using ab::dsp::ReverbMode;
-
-[[maybe_unused]] constexpr double kAllowedResidual = 3.1622776601683795e-5; // -90 dBFS (non-x86 only)
 
 /** Own PRNG so that the test signals do not depend on the code under test. */
 struct Random
@@ -165,12 +159,7 @@ public:
         INFO ("residual peak: " << (residualPeak > 0.0 ? std::to_string (db) + " dBFS" : std::string ("none"))
                                 << ", samples compared: " << samples);
         CHECK_FALSE (nonFinite);
-#if AB_NULL_BIT_EXACT
-        CHECK (firstDifference.empty());
-#else
-        CHECK (residualPeak < kAllowedResidual);
-        CHECK (current.getNumResets() == reference.getNumResets());
-#endif
+        CHECK (firstDifference.empty()); // bit-identical, on every platform
     }
 
 private:

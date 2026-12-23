@@ -30,6 +30,9 @@ add_library(AuroraBloomRefDSP STATIC
     reference/ShimmerEngine.cpp)
 
 target_compile_features(AuroraBloomRefDSP PUBLIC cxx_std_20)
+if(NOT MSVC)
+    target_compile_options(AuroraBloomRefDSP PUBLIC -ffp-contract=off) # like AuroraBloomDSP
+endif()
 
 # Current engine vs reference, plus the audio-thread allocation check
 add_executable(NullTests

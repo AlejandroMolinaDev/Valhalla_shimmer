@@ -216,10 +216,13 @@ De dónde sale la mejora, sin tocar el algoritmo:
 - Si ningún control se mueve, `process()` usa un bucle con los controles fuera de él
   (`processLoop<true>`); si alguno se mueve, avanza todos los suavizadores por muestra como siempre.
 
-**Criterio de equivalencia** (`tests/NullTests.cpp`): en x86-64 la salida es idéntica bit a bit a la
-referencia en todos los modos, frecuencias de muestreo, tamaños de bloque y bajo automatización
-aleatoria. En ARM64 el compilador puede fusionar multiplicación y suma de forma distinta en cada
-versión, así que ahí se exige un residuo menor de −90 dBFS. Si un cambio futuro altera el sonido a
+**Criterio de equivalencia** (`tests/NullTests.cpp`): la salida es idéntica bit a bit a la referencia
+en todos los modos, frecuencias de muestreo, tamaños de bloque y bajo automatización aleatoria, en
+x86-64 y en ARM64. Para que se cumpla en ARM64, ambos motores se compilan con `-ffp-contract=off`: si
+no, clang fusiona `a·b + c` donde le conviene y ese redondeo distinto se acumula en los LFOs. Así
+además un proyecto suena igual en Windows y en Mac. Frente a una compilación ARM64 con fusión, la
+diferencia es sólo ese redondeo (−97 dB RMS respecto a la señal con los ajustes por defecto).
+Si un cambio futuro altera el sonido a
 propósito, hay que actualizar también `tests/reference/`.
 
 ## 9. Herramientas de análisis

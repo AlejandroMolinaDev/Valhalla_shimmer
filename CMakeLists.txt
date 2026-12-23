@@ -49,6 +49,10 @@ ab_set_strict_warnings(AuroraBloomDSP)
 if(MSVC)
     # C4324: padding around the 16-byte aligned SIMD members is intended.
     target_compile_options(AuroraBloomDSP PUBLIC /wd4324)
+else()
+    # Let no compiler fuse a * b + c on its own (clang does on Apple Silicon): the rounding, and
+    # with it the output, stays the same on every CPU and whenever the code is rearranged.
+    target_compile_options(AuroraBloomDSP PUBLIC -ffp-contract=off)
 endif()
 
 # ---------------------------------------------------------------------------
