@@ -20,7 +20,6 @@ namespace
 
 ModeSelector::ModeSelector (juce::AudioProcessorValueTreeState& state, const juce::String& paramId,
                             const juce::String& title, const juce::StringArray& labels, const juce::String& tooltip)
-    : options (labels)
 {
     titleLabel.setText (title.toLowerCase() + ":", juce::dontSendNotification);
     titleLabel.setFont (juce::Font (juce::FontOptions (kFontHeight)));

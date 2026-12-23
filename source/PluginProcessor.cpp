@@ -1,6 +1,8 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+#include <cmath>
+
 namespace
 {
     const juce::Identifier kStateType { "AuroraBloomState" };
@@ -169,14 +171,17 @@ void AuroraBloomProcessor::setCurrentProgram (int index)
     presetManager.setCurrentFactoryIndex (index);
     if (juce::MessageManager::existsAndIsCurrentThread())
     {
+        pendingProgram = -1;
         presetManager.loadPreset (index);
         return;
     }
 
     // Some hosts change programs from another thread: apply the preset on the message thread.
-    juce::MessageManager::callAsync ([safe = juce::WeakReference<AuroraBloomProcessor> (this), index]
+    pendingProgram = index;
+    juce::MessageManager::callAsync ([safe = juce::WeakReference<AuroraBloomProcessor> (this), index]() mutable
     {
-        if (auto* p = safe.get())
+        // Skipped if a newer program or a restored state has superseded it meanwhile.
+        if (auto* p = safe.get(); p != nullptr && p->pendingProgram.compare_exchange_strong (index, -1))
             p->presetManager.loadPreset (index);
     });
 }
@@ -199,9 +204,10 @@ void AuroraBloomProcessor::getStateInformation (juce::MemoryBlock& destData)
 void AuroraBloomProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     const auto xml = getXmlFromBinary (data, sizeInBytes);
-    if (xml == nullptr || ! xml->hasTagName (apvts.state.getType()))
+    if (xml == nullptr || ! xml->hasTagName (kStateType))
         return;
 
+    pendingProgram = -1; // the restored state wins over a program change still in the queue
     auto state = juce::ValueTree::fromXml (*xml);
     editorWidth = juce::jlimit (kDefaultEditorWidth * 3 / 4, kDefaultEditorWidth * 2,
                                 static_cast<int> (state.getProperty (kEditorWidth, kDefaultEditorWidth)));

@@ -1,5 +1,8 @@
 #include "PresetManager.h"
 
+#include <algorithm>
+#include <utility>
+
 #include "BinaryData.h"
 #include "Parameters.h"
 
@@ -11,10 +14,8 @@ namespace
 
 PresetManager::PresetManager (juce::AudioProcessorValueTreeState& state) : apvts (state)
 {
+    loadFactoryPresets();
     refresh();
-    for (const auto& p : presets)
-        if (p.isFactory)
-            factoryNames.add (p.name);
 }
 
 juce::File PresetManager::getUserPresetFolder()
@@ -24,11 +25,9 @@ juce::File PresetManager::getUserPresetFolder()
         .getChildFile ("Presets");
 }
 
-void PresetManager::refresh()
+void PresetManager::loadFactoryPresets()
 {
-    presets.clear();
-
-    // Factory presets: every embedded *.xml resource, sorted by original filename (NN_Name.xml).
+    // Every embedded *.xml resource, sorted by original filename (NN_Name.xml).
     std::vector<std::pair<juce::String, juce::String>> factory;
     for (int i = 0; i < BinaryData::namedResourceListSize; ++i)
     {
@@ -45,10 +44,18 @@ void PresetManager::refresh()
 
     for (const auto& [filename, xmlText] : factory)
         if (const auto xml = juce::parseXML (xmlText); xml != nullptr && xml->hasTagName (kPresetTag))
+        {
             presets.push_back ({ xml->getStringAttribute ("name", filename), xml->getStringAttribute ("category", "Factory"),
                                  true, xmlText, {} });
+            factoryNames.add (presets.back().name);
+        }
+}
 
-    // User presets.
+void PresetManager::refresh()
+{
+    // The factory presets never change: keep them and re-scan only the user folder.
+    presets.erase (presets.begin() + factoryNames.size(), presets.end());
+
     const auto folder = getUserPresetFolder();
     if (folder.isDirectory())
     {
@@ -98,9 +105,11 @@ void PresetManager::loadInit()
 
 int PresetManager::getCurrentIndex() const
 {
+    // A user preset may share its name with a factory one.
     const auto name = getCurrentName();
+    const bool isFactory = currentFactory >= 0;
     for (size_t i = 0; i < presets.size(); ++i)
-        if (presets[i].name == name)
+        if (presets[i].isFactory == isFactory && presets[i].name == name)
             return static_cast<int> (i);
     return -1;
 }
@@ -134,6 +143,7 @@ bool PresetManager::saveUserPreset (const juce::String& rawName)
         return false;
 
     setCurrentName (rawName.trim());
+    currentFactory = -1;
     modified = false;
     refresh();
     return true;

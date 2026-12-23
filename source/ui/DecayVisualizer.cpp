@@ -10,6 +10,7 @@ namespace ab::ui
 namespace
 {
     constexpr float kFloorDb = -60.0f;
+    constexpr float kFlat = 1.0e-4f; // normalised level that is well below a pixel
 
     float toNorm (float linear)
     {
@@ -28,6 +29,11 @@ DecayVisualizer::DecayVisualizer (AuroraBloomProcessor& p)
     setInterceptsMouseClicks (false, false);
     setTitle ("Decay visualizer");
     setComponentID ("visualizer");
+
+    wetPath.preallocateSpace (3 * kHistory + 8);
+    inputPath.preallocateSpace (3 * kHistory + 8);
+    fillPath.preallocateSpace (3 * kHistory + 16);
+    ribbonPath.preallocateSpace (512);
 }
 
 DecayVisualizer::~DecayVisualizer()
@@ -38,14 +44,30 @@ DecayVisualizer::~DecayVisualizer()
 void DecayVisualizer::updateTimer()
 {
     if (isShowing())
-        startTimerHz (60);
+        startTimerHz (kActiveHz);
     else
         stopTimer();
 }
 
 void DecayVisualizer::timerCallback()
 {
+    // An idle tick stands for three 60 fps frames of ribbon motion (advanceFrame adds one).
+    if (getTimerInterval() == 1000 / kIdleHz)
+        phase += 2.0 * kPhaseStep;
+
+    // A control change moves the ribbons too: show it at the full rate.
+    const std::array<float, 3> settings { pitch->load(), feedback->load(), pitchMode->load() };
+    if (settings != lastSettings)
+    {
+        lastSettings = settings;
+        quietFrames = 0;
+    }
+
     advanceFrame();
+
+    const int hz = quietFrames < kHistory ? kActiveHz : kIdleHz;
+    if (getTimerInterval() != 1000 / hz)
+        startTimerHz (hz);
 }
 
 void DecayVisualizer::advanceFrame()
@@ -66,9 +88,11 @@ void DecayVisualizer::advanceFrame()
 
     head = (head + 1) % kHistory;
     history[static_cast<size_t> (head)] = level;
-    inputHistory[static_cast<size_t> (head)] = toNorm (in);
+    const float inputLevel = toNorm (in);
+    inputHistory[static_cast<size_t> (head)] = inputLevel;
+    quietFrames = level <= kFlat && inputLevel <= kFlat ? juce::jmin (kHistory, quietFrames + 1) : 0;
 
-    phase += 0.012;
+    phase += kPhaseStep;
     if (phase > 1000.0)
         phase -= 1000.0;
 
@@ -91,10 +115,17 @@ void DecayVisualizer::paint (juce::Graphics& g)
     paintLayers (g, layers);
 }
 
+bool DecayVisualizer::updateLabelFont()
+{
+    if (! labelFont)
+        if (auto* lnf = dynamic_cast<AuroraLookAndFeel*> (&getLookAndFeel()))
+            labelFont = lnf->font (10.5f);
+
+    return labelFont.has_value();
+}
+
 void DecayVisualizer::paintEnvelope (juce::Graphics& g, juce::Rectangle<float> area)
 {
-    auto* lnf = dynamic_cast<AuroraLookAndFeel*> (&getLookAndFeel());
-
     // Grid every 12 dB
     g.setColour (juce::Colours::white.withAlpha (0.05f));
     for (int db = -12; db > static_cast<int> (kFloorDb); db -= 12)
@@ -103,14 +134,15 @@ void DecayVisualizer::paintEnvelope (juce::Graphics& g, juce::Rectangle<float> a
         g.drawHorizontalLine (juce::roundToInt (y), area.getX(), area.getRight());
     }
 
-    if (lnf != nullptr)
+    if (updateLabelFont())
     {
-        g.setFont (lnf->font (10.5f));
+        g.setFont (*labelFont);
         g.setColour (palette::textDim);
         g.drawText ("TAIL", area.removeFromTop (0.0f).withHeight (14.0f), juce::Justification::topLeft);
     }
 
-    juce::Path wet, input;
+    wetPath.clear();
+    inputPath.clear();
     const float step = area.getWidth() / static_cast<float> (kHistory - 1);
     for (int i = 0; i < kHistory; ++i)
     {
@@ -120,31 +152,32 @@ void DecayVisualizer::paintEnvelope (juce::Graphics& g, juce::Rectangle<float> a
         const float yi = area.getBottom() - area.getHeight() * inputHistory[idx];
         if (i == 0)
         {
-            wet.startNewSubPath (x, yw);
-            input.startNewSubPath (x, yi);
+            wetPath.startNewSubPath (x, yw);
+            inputPath.startNewSubPath (x, yi);
         }
         else
         {
-            wet.lineTo (x, yw);
-            input.lineTo (x, yi);
+            wetPath.lineTo (x, yw);
+            inputPath.lineTo (x, yi);
         }
     }
 
-    juce::Path fill (wet);
-    fill.lineTo (area.getRight(), area.getBottom());
-    fill.lineTo (area.getX(), area.getBottom());
-    fill.closeSubPath();
+    fillPath.clear();
+    fillPath.addPath (wetPath);
+    fillPath.lineTo (area.getRight(), area.getBottom());
+    fillPath.lineTo (area.getX(), area.getBottom());
+    fillPath.closeSubPath();
 
     juce::ColourGradient fillGrad (palette::auroraCyan.withAlpha (0.30f), area.getX(), area.getY(),
                                    palette::auroraViolet.withAlpha (0.0f), area.getX(), area.getBottom(), false);
     g.setGradientFill (fillGrad);
-    g.fillPath (fill);
+    g.fillPath (fillPath);
 
     g.setGradientFill (AuroraLookAndFeel::aurora (area.getTopLeft(), area.getTopRight()));
-    g.strokePath (wet, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.strokePath (wetPath, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
     g.setColour (palette::textDim.withAlpha (0.45f));
-    g.strokePath (input, juce::PathStrokeType (1.0f));
+    g.strokePath (inputPath, juce::PathStrokeType (1.0f));
 }
 
 void DecayVisualizer::paintLayers (juce::Graphics& g, juce::Rectangle<float> area)
@@ -156,14 +189,22 @@ void DecayVisualizer::paintLayers (juce::Graphics& g, juce::Rectangle<float> are
     const bool reverse = mode == dsp::PitchMode::SingleReverse || mode == dsp::PitchMode::DualReverse;
     const bool bypass = mode == dsp::PitchMode::Bypass || std::abs (semitones) < 0.01f;
 
-    if (auto* lnf = dynamic_cast<AuroraLookAndFeel*> (&getLookAndFeel()))
+    if (updateLabelFont())
     {
-        g.setFont (lnf->font (10.5f));
+        if (label.isEmpty() || ! juce::exactlyEqual (semitones, labelSemitones) || dual != labelDual
+            || bypass != labelBypass)
+        {
+            labelSemitones = semitones;
+            labelDual = dual;
+            labelBypass = bypass;
+            const juce::String dot = juce::String::fromUTF8 ("  \xc2\xb7  "); // middle dot
+            label = bypass ? "LAYERS" + dot + "OFF"
+                           : "LAYERS" + dot + params::semitonesToText (semitones)
+                                 + (dual ? "  /  " + params::semitonesToText (-semitones) : juce::String());
+        }
+
+        g.setFont (*labelFont);
         g.setColour (palette::textDim);
-        const juce::String dot = juce::String::fromUTF8 ("  \xc2\xb7  "); // middle dot
-        const auto label = bypass ? "LAYERS" + dot + "OFF"
-                                  : "LAYERS" + dot + params::semitonesToText (semitones)
-                                        + (dual ? "  /  " + params::semitonesToText (-semitones) : juce::String());
         g.drawText (label, area.withHeight (14.0f), juce::Justification::topRight);
     }
 
@@ -175,7 +216,7 @@ void DecayVisualizer::paintLayers (juce::Graphics& g, juce::Rectangle<float> are
 
     auto ribbon = [&] (float y, float alpha, float k, float colourPos)
     {
-        juce::Path p;
+        ribbonPath.clear();
         const float amp = reverse ? 1.2f : 2.4f;
         const float freq = reverse ? 0.035f : 0.06f + 0.01f * k;
         const auto t = static_cast<float> (phase) * (1.0f + 0.3f * k);
@@ -183,13 +224,13 @@ void DecayVisualizer::paintLayers (juce::Graphics& g, juce::Rectangle<float> are
         {
             const float yy = y + amp * std::sin (x * freq + t * 6.2831853f + k);
             if (x <= area.getX())
-                p.startNewSubPath (x, yy);
+                ribbonPath.startNewSubPath (x, yy);
             else
-                p.lineTo (x, yy);
+                ribbonPath.lineTo (x, yy);
         }
         const auto colour = palette::auroraGreen.interpolatedWith (palette::auroraViolet, colourPos);
         g.setColour (colour.withAlpha (alpha * (reverse ? 0.55f : 1.0f)));
-        g.strokePath (p, juce::PathStrokeType (reverse ? 3.0f : 1.6f, juce::PathStrokeType::curved,
+        g.strokePath (ribbonPath, juce::PathStrokeType (reverse ? 3.0f : 1.6f, juce::PathStrokeType::curved,
                                                juce::PathStrokeType::rounded));
     };
 

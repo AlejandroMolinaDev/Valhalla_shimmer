@@ -82,8 +82,14 @@ public:
     }
 
     float getCurrent() const noexcept { return current; }
-    float getTarget() const noexcept { return target; }
-    bool isSmoothing() const noexcept { return ! exactlyEqual (current, target); }
+
+    /** True once next() no longer moves the value: it reached the target, or came so close that
+        the remaining steps round away. */
+    bool isSettled() const noexcept
+    {
+        OnePoleSmoother probe (*this);
+        return exactlyEqual (probe.next(), current);
+    }
 
 private:
     float current = 0.0f, target = 0.0f, coeff = 0.0f;

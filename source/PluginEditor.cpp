@@ -1,9 +1,10 @@
 #include "PluginEditor.h"
 
+#include <cmath>
+
 namespace
 {
     namespace id = ab::params::id;
-    using ab::ui::palette::text;
     using ab::ui::palette::textDim;
 
     constexpr int kMargin = 24;
@@ -116,6 +117,36 @@ void AuroraBloomCanvas::resized()
 }
 
 void AuroraBloomCanvas::paint (juce::Graphics& g)
+{
+    // The translucent visualizer repaints up to 60 times a second on top of this, so the static
+    // artwork is drawn once into an image at device resolution and only blitted afterwards.
+    const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+    const auto pixels = [scale] (int length)
+    {
+        // The margin keeps float noise in the scale from adding a column.
+        return juce::jmax (1, static_cast<int> (std::ceil (static_cast<float> (length) * scale - 0.01f)));
+    };
+    const int width = pixels (getWidth());
+    const int height = pixels (getHeight());
+
+    if (! background.isValid() || ! juce::exactlyEqual (scale, backgroundScale) || background.getWidth() != width
+        || background.getHeight() != height)
+    {
+        backgroundScale = scale;
+        background = juce::Image (juce::Image::ARGB, width, height, true);
+        juce::Graphics bg (background);
+        bg.addTransform (juce::AffineTransform::scale (scale));
+        bg.reduceClipRegion (getLocalBounds());
+        paintBackground (bg);
+    }
+
+    const juce::Graphics::ScopedSaveState state (g);
+    g.addTransform (juce::AffineTransform::scale (1.0f / scale));
+    g.setOpacity (1.0f);
+    g.drawImageAt (background, 0, 0);
+}
+
+void AuroraBloomCanvas::paintBackground (juce::Graphics& g)
 {
     using namespace ab::ui;
     const auto bounds = getLocalBounds().toFloat();

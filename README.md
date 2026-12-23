@@ -11,7 +11,7 @@ apilando octavas ascendentes mientras crece la densidad de ecos. Plugin **VST3**
   Dual Reverse, Bypass) y color Bright/Dark.
 - Diffusion de 0 (delay ping-pong) a 1 (metálico), Feedback hasta colas casi infinitas y estable
   al 100 %.
-- Latencia 0, < 3 % de CPU por instancia a 48 kHz, salida idéntica con cualquier tamaño de bloque.
+- Latencia 0, < 1 % de CPU por instancia a 48 kHz (un núcleo, ver `docs/DSP.md`), salida idéntica con cualquier tamaño de bloque.
 - Interfaz vectorial redimensionable (75–200 %) con las 9 perillas en una sola fila y los tres
   modos como menús de texto; 12 presets de fábrica (también en el menú de presets de FL), presets
   de usuario y A/B.
@@ -157,12 +157,14 @@ Opciones de CMake: `AB_BUILD_TESTS` (ON), `AB_COPY_AFTER_BUILD` (ON).
 ```
 source/
   PluginProcessor.*  Parameters.*  PresetManager.*  PluginEditor.*
-  dsp/   ShimmerEngine, DiffuserNetwork, ModulatedAllpass, ModulatedDelay, GrainPitchShifter,
-         LoopFilters, RandomLfo, Smoothers, ReverbModes, Denormals  (C++ puro, sin JUCE)
+  dsp/   ShimmerEngine, DiffuserNetwork, GrainPitchShifter, LoopFilters, RandomLfo,
+         Smoothers, ReverbModes, Simd, Denormals  (C++ puro, sin JUCE)
   ui/    LookAndFeel, Knob, ModeSelector, DecayVisualizer, PresetBar
   presets/  presets de fábrica (XML embebidos)
 assets/fonts/   Space Grotesk (SIL OFL 1.1)
-tests/          Catch2: DspTests, PluginTests (+ KnobAudioTests, EditorTests), ab_render
+tests/          Catch2: DspTests, PluginTests (+ KnobAudioTests, EditorTests,
+                RealtimeSafetyTests), NullTests, ab_render, ab_bench
+tests/reference/  copia congelada del motor, referencia de los null tests
 tools/          spectrogram.py (análisis de renders)
 docs/DSP.md     arquitectura y decisiones del DSP
 ```
@@ -175,6 +177,11 @@ puro con Diffusion 0, ausencia de pitch con Feedback 0, energía armónica Singl
 mezcla, RT60 independiente de la frecuencia de muestreo, salida idéntica con bloques variables,
 guardado/restauración de estado, presets, A/B y patrones de llamada de FL Studio (bloques de 0
 muestras, bloques mayores que el máximo, re-`prepare`, instancias en paralelo, bypass).
+
+`NullTests` compara el motor con una copia congelada de referencia: en x86-64 deben coincidir **bit a
+bit** en todos los modos, frecuencias y tamaños de bloque, también con automatización aleatoria.
+`NullTests` y `RealtimeSafetyTests` comprueban además que el hilo de audio nunca reserva memoria.
+`./build/tests/ab_bench` mide el consumo de CPU de ambos motores.
 
 Además, dos baterías prueban el plugin completo tal como lo usa un host:
 

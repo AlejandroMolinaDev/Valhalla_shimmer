@@ -143,10 +143,9 @@ void ShimmerEngine::reset() noexcept
 
     // Jump every smoother to its target: after a reset the engine starts at the current
     // settings instead of gliding from stale values.
-    float d = 0.0f, w = 0.0f;
-    mixGains (params.mix, d, w);
-    dryGain.snap (d);
-    wetGain.snap (w);
+    updateMix();
+    dryGain.snap (dryGain.getTarget());
+    wetGain.snap (wetGain.getTarget());
     feedbackGain.snap (feedbackToGain (params.feedback));
     diffusionG.snap (diffusionToCoefficient (params.diffusion));
     sizeFactor.snap (sizeToFactor (params.size));
@@ -159,6 +158,14 @@ void ShimmerEngine::reset() noexcept
     pitchThru.snap (pitchThru.getTarget());
     pitchVoiceA.snap (pitchVoiceA.getTarget());
     pitchVoiceB.snap (pitchVoiceB.getTarget());
+}
+
+void ShimmerEngine::updateMix() noexcept
+{
+    float dry = 0.0f, wet = 0.0f;
+    mixGains (params.mix, dry, wet);
+    dryGain.setTarget (dry);
+    wetGain.setTarget (wet);
 }
 
 void ShimmerEngine::updateFilters() noexcept
@@ -195,7 +202,12 @@ void ShimmerEngine::updateModulation() noexcept
 {
     const auto srScale = static_cast<float> (sampleRate / static_cast<double> (kReferenceSampleRate));
     const float depth = std::clamp (params.modDepth, 0.0f, 1.0f) * DiffuserNetwork::kMaxModDepthSamples48k * srScale;
-    diffuser.setModulationRate (std::clamp (params.modRateHz, 0.01f, 10.0f));
+    const float rate = std::clamp (params.modRateHz, 0.01f, 10.0f);
+    if (! exactlyEqual (rate, modulationRateHz))
+    {
+        modulationRateHz = rate;
+        diffuser.setModulationRate (rate);
+    }
     modDepthSamples.setTarget (depth);
 }
 
@@ -214,8 +226,8 @@ void ShimmerEngine::clearLoopState() noexcept
 void ShimmerEngine::applyMode (ReverbMode newMode) noexcept
 {
     activeMode = newMode;
-    diffuser.reset();
     diffuser.setMode (newMode);
+    modulationRateHz = 1.0f; // the LFOs restart at 1 Hz; setParameters() re-applies Mod Rate
     clearLoopState();
 
     const auto& spec = getModeSpec (newMode);
@@ -227,18 +239,27 @@ void ShimmerEngine::applyMode (ReverbMode newMode) noexcept
 
 void ShimmerEngine::setParameters (const EngineParameters& newParams) noexcept
 {
+    const EngineParameters old = params;
     params = newParams;
+    if (! prepared)
+        return; // prepare() derives everything from params
 
-    float d = 0.0f, w = 0.0f;
-    mixGains (params.mix, d, w);
-    dryGain.setTarget (d);
-    wetGain.setTarget (w);
-    feedbackGain.setTarget (feedbackToGain (params.feedback));
-    diffusionG.setTarget (diffusionToCoefficient (params.diffusion));
-    sizeFactor.setTarget (sizeToFactor (params.size));
-    updateModulation();
-    updatePitchMode();
-    updateFilters();
+    // Hosts call this on every block: only redo the maths of what actually changed.
+    const auto changed = [&] (float EngineParameters::* field) { return ! exactlyEqual (old.*field, params.*field); };
+
+    if (changed (&EngineParameters::mix))
+        updateMix();
+    if (changed (&EngineParameters::feedback))
+        feedbackGain.setTarget (feedbackToGain (params.feedback));
+    if (changed (&EngineParameters::diffusion))
+        diffusionG.setTarget (diffusionToCoefficient (params.diffusion));
+    if (changed (&EngineParameters::size))
+        sizeFactor.setTarget (sizeToFactor (params.size));
+    if (changed (&EngineParameters::pitchSemitones) || old.pitchMode != params.pitchMode)
+        updatePitchMode();
+    if (changed (&EngineParameters::lowCutHz) || changed (&EngineParameters::highCutHz) || old.colorMode != params.colorMode)
+        updateFilters();
+    updateModulation(); // also re-applies the LFO rate after a reverb-mode change
 }
 
 void ShimmerEngine::setBypassed (bool shouldBeBypassed) noexcept
@@ -247,6 +268,108 @@ void ShimmerEngine::setBypassed (bool shouldBeBypassed) noexcept
 }
 
 // =============================================================================================
+bool ShimmerEngine::isSteady() const noexcept
+{
+    const bool anyRamp = dryGain.isSmoothing() || wetGain.isSmoothing() || feedbackGain.isSmoothing()
+                      || diffusionG.isSmoothing() || modDepthSamples.isSmoothing() || bypassAmount.isSmoothing()
+                      || pitchThru.isSmoothing() || pitchVoiceA.isSmoothing() || pitchVoiceB.isSmoothing();
+    return ! anyRamp && bypassAmount.getCurrent() <= 0.0f && duckGain >= 1.0f && params.reverbMode == activeMode
+        && sizeFactor.isSettled();
+}
+
+ShimmerEngine::Controls ShimmerEngine::currentControls() const noexcept
+{
+    const float a = pitchVoiceA.getCurrent(), b = pitchVoiceB.getCurrent();
+    return { 1.0f, feedbackGain.getCurrent(), sizeFactor.getCurrent(), diffusionG.getCurrent(),
+             modDepthSamples.getCurrent(), pitchThru.getCurrent(), a, b, a > 0.0f, b > 0.0f,
+             dryGain.getCurrent(), wetGain.getCurrent() };
+}
+
+ShimmerEngine::Controls ShimmerEngine::nextControls() noexcept
+{
+    // Reverb mode switching (duck -> reconfigure -> fade in)
+    if (params.reverbMode != activeMode)
+    {
+        duckGain -= duckStep;
+        if (duckGain <= 0.0f)
+        {
+            duckGain = 0.0f;
+            applyMode (params.reverbMode);
+        }
+    }
+    else if (duckGain < 1.0f)
+    {
+        duckGain = std::min (1.0f, duckGain + duckStep);
+    }
+
+    const float bypass = bypassAmount.next();
+    const float active = 1.0f - bypass;
+    const float a = pitchVoiceA.next(), b = pitchVoiceB.next();
+    return { active, feedbackGain.next() * active, sizeFactor.next(), diffusionG.next(),
+             modDepthSamples.next(), pitchThru.next(), a, b,
+             a > 0.0f || pitchVoiceA.getTarget() > 0.0f, b > 0.0f || pitchVoiceB.getTarget() > 0.0f,
+             dryGain.next() * active + bypass, wetGain.next() * active * duckGain };
+}
+
+template <bool steady>
+void ShimmerEngine::processLoop (float* left, float* right, int numSamples, Meters& sums) noexcept
+{
+    Controls c {};
+    if constexpr (steady)
+        c = currentControls();
+
+    for (int n = 0; n < numSamples; ++n)
+    {
+        if constexpr (! steady)
+            c = nextControls();
+
+        const float dryL = left[n];
+        const float dryR = right[n];
+
+        float inL = dryL, inR = dryR;
+        if (monoInput)
+            inL = inR = 0.5f * (dryL + dryR);
+
+        // --- Feedback injection with energy-preserving L/R rotation ---------------------------
+        const float uL = inL * c.active + c.feedback * (crossCos * fbL - crossSin * fbR);
+        const float uR = inR * c.active + c.feedback * (crossSin * fbL + crossCos * fbR);
+
+        // --- Diffuser network ------------------------------------------------------------------
+        float netL = 0.0f, netR = 0.0f;
+        diffuser.process (uL, uR, netL, netR, c.size, c.diffusion, c.modDepth);
+
+        const float wetL = softClip (netL);
+        const float wetR = softClip (netR);
+
+        // --- Pitch shifter (inside the loop) -----------------------------------------------------
+        float aL = 0.0f, bL = 0.0f, aR = 0.0f, bR = 0.0f;
+        shifterL.process (wetL, c.useA, c.useB, aL, bL);
+        shifterR.process (wetR, c.useA, c.useB, aR, bR);
+        float pL = makeupL.process (c.voiceA * aL + c.voiceB * bL);
+        float pR = makeupR.process (c.voiceA * aR + c.voiceB * bR);
+        if (c.pitchThru > 0.0f) // otherwise the loop need not wait for this sample's wet signal
+        {
+            pL = c.pitchThru * wetL + pL;
+            pR = c.pitchThru * wetR + pR;
+        }
+
+        // --- Loop filters: Low Cut -> High Cut -> Color (cumulative on every pass) --------------
+        const Float4 filtered = filters.process (Float4::pair (pL, pR));
+
+        // --- Loop return path -------------------------------------------------------------------
+        fbL = dcL.process (filtered.first());
+        fbR = dcR.process (filtered.second());
+
+        // --- Output mix ----------------------------------------------------------------------
+        left[n] = c.dry * dryL + c.wet * wetL;
+        right[n] = c.dry * dryR + c.wet * wetR;
+
+        sums.wetL += wetL * wetL;
+        sums.wetR += wetR * wetR;
+        sums.input += 0.5f * (dryL * dryL + dryR * dryR);
+    }
+}
+
 void ShimmerEngine::process (float* left, float* right, int numSamples) noexcept
 {
     if (! prepared || numSamples <= 0 || left == nullptr || right == nullptr)
@@ -270,95 +393,26 @@ void ShimmerEngine::process (float* left, float* right, int numSamples) noexcept
     flushedWhileBypassed = false;
 
     const ScopedFlushDenormals noDenormals;
-    float wetSumL = 0.0f, wetSumR = 0.0f, inSum = 0.0f;
-
-    for (int n = 0; n < numSamples; ++n)
-    {
-        const float dryL = left[n];
-        const float dryR = right[n];
-
-        // --- Reverb mode switching (duck -> reconfigure -> fade in) ---------------------------
-        if (params.reverbMode != activeMode)
-        {
-            duckGain -= duckStep;
-            if (duckGain <= 0.0f)
-            {
-                duckGain = 0.0f;
-                applyMode (params.reverbMode);
-            }
-        }
-        else if (duckGain < 1.0f)
-        {
-            duckGain = std::min (1.0f, duckGain + duckStep);
-        }
-
-        const float bypass = bypassAmount.next();
-        const float active = 1.0f - bypass;
-
-        float inL = dryL, inR = dryR;
-        if (monoInput)
-            inL = inR = 0.5f * (dryL + dryR);
-        inL *= active;
-        inR *= active;
-
-        // --- Feedback injection with energy-preserving L/R rotation ---------------------------
-        const float g = feedbackGain.next() * active;
-        const float rotL = crossCos * fbL - crossSin * fbR;
-        const float rotR = crossSin * fbL + crossCos * fbR;
-        const float uL = inL + g * rotL;
-        const float uR = inR + g * rotR;
-
-        // --- Diffuser network ------------------------------------------------------------------
-        float netL = 0.0f, netR = 0.0f;
-        diffuser.process (uL, uR, netL, netR, sizeFactor.next(), diffusionG.next(), modDepthSamples.next());
-
-        const float wetL = softClip (netL);
-        const float wetR = softClip (netR);
-
-        // --- Pitch shifter (inside the loop) -----------------------------------------------------
-        const float thru = pitchThru.next();
-        const float gA = pitchVoiceA.next();
-        const float gB = pitchVoiceB.next();
-        const bool useA = gA > 0.0f || pitchVoiceA.getTarget() > 0.0f;
-        const bool useB = gB > 0.0f || pitchVoiceB.getTarget() > 0.0f;
-        float aL = 0.0f, bL = 0.0f, aR = 0.0f, bR = 0.0f;
-        shifterL.process (wetL, useA, useB, aL, bL);
-        shifterR.process (wetR, useA, useB, aR, bR);
-        float pL = thru * wetL + makeupL.process (gA * aL + gB * bL);
-        float pR = thru * wetR + makeupR.process (gA * aR + gB * bR);
-
-        // --- Loop filters: Low Cut -> High Cut -> Color (cumulative on every pass) --------------
-        filters.process (pL, pR);
-
-        // --- Loop return path -------------------------------------------------------------------
-        fbL = dcL.process (pL);
-        fbR = dcR.process (pR);
-
-        // --- Output mix ----------------------------------------------------------------------
-        const float dg = dryGain.next() * active + bypass;
-        const float wg = wetGain.next() * active * duckGain;
-        left[n] = dg * dryL + wg * wetL;
-        right[n] = dg * dryR + wg * wetR;
-
-        wetSumL += wetL * wetL;
-        wetSumR += wetR * wetR;
-        inSum += 0.5f * (dryL * dryL + dryR * dryR);
-    }
+    Meters sums;
+    if (isSteady())
+        processLoop<true> (left, right, numSamples, sums);
+    else
+        processLoop<false> (left, right, numSamples, sums);
 
     // --- Safety: never let NaN/Inf escape or persist in the loop ----------------------------
-    if (! std::isfinite (wetSumL + wetSumR + fbL + fbR))
+    if (! std::isfinite (sums.wetL + sums.wetR + fbL + fbR))
     {
         ++numSafetyResets;
         std::fill (left, left + numSamples, 0.0f);
         std::fill (right, right + numSamples, 0.0f);
         reset();
-        wetSumL = wetSumR = 0.0f;
+        sums.wetL = sums.wetR = 0.0f;
     }
 
     const float inv = 1.0f / static_cast<float> (numSamples);
-    wetRmsL = std::sqrt (wetSumL * inv);
-    wetRmsR = std::sqrt (wetSumR * inv);
-    inputRms = std::sqrt (inSum * inv);
+    wetRmsL = std::sqrt (sums.wetL * inv);
+    wetRmsR = std::sqrt (sums.wetR * inv);
+    inputRms = std::sqrt (sums.input * inv);
 }
 
 } // namespace ab::dsp

@@ -1,5 +1,8 @@
 #pragma once
 
+#include <array>
+#include <atomic>
+
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include "Parameters.h"
@@ -79,6 +82,7 @@ private:
     double meterSumWetL = 0.0, meterSumWetR = 0.0, meterSumIn = 0.0;
     int meterCount = 0, meterInterval = 480;
 
+    std::atomic<int> pendingProgram { -1 }; // program change waiting for the message thread
     std::atomic<int> editorWidth { kDefaultEditorWidth };
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (AuroraBloomProcessor)

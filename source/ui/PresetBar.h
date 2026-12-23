@@ -36,6 +36,7 @@ private:
     PresetManager& presets;
     juce::TextButton previous { "<" }, next { ">" }, name, save { "Save" }, slotA { "A" }, slotB { "B" },
         copy { "Copy" };
+    juce::Component::SafePointer<juce::AlertWindow> saveDialog;
     bool lastModified = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PresetBar)

@@ -1,5 +1,7 @@
 #include "GrainPitchShifter.h"
 
+#include <algorithm>
+#include <bit>
 #include <cmath>
 
 namespace ab::dsp
@@ -16,22 +18,20 @@ void GrainPitchShifter::prepare (double newSampleRate, std::uint32_t newSeed)
     // Worst case is a reverse grain: it starts at most minDelay + offsetJitter behind the write
     // head and recedes by (1 + ratio) samples per sample over the longest possible grain.
     const double longestGrain = baseGrainSamples * (1.0 + kGrainJitter);
-    const double maxDelay = minDelaySamples + offsetJitterSamples
-                          + (1.0 + static_cast<double> (kMaxRatio)) * longestGrain + 16.0;
-    line.allocate (static_cast<std::size_t> (std::ceil (maxDelay)));
-
-    for (std::size_t i = 0; i < windowTable.size(); ++i)
-    {
-        const double phase = static_cast<double> (std::min (i, kWindowSize)) / static_cast<double> (kWindowSize);
-        windowTable[i] = static_cast<float> (0.5 - 0.5 * std::cos (2.0 * 3.14159265358979323846 * phase));
-    }
-
+    const double longest = minDelaySamples + offsetJitterSamples
+                         + (1.0 + static_cast<double> (kMaxRatio)) * longestGrain + 16.0;
+    const auto length = std::bit_ceil (static_cast<std::uint32_t> (std::ceil (longest)) + 8u);
+    line.assign (length + kGuard, 0.0f);
+    mask = length - 1u;
+    maxDelay = static_cast<float> (length - 4u);
+    window = &WindowTable::get();
     reset();
 }
 
 void GrainPitchShifter::reset() noexcept
 {
-    line.clear();
+    std::fill (line.begin(), line.end(), 0.0f);
+    writePos = 0;
     rng.setSeed (seed);
     for (auto& v : voices)
         v.clear();
@@ -47,89 +47,88 @@ void GrainPitchShifter::setSemitones (float newSemitones) noexcept
 }
 
 // =============================================================================================
+GrainPitchShifter::WindowTable::WindowTable() noexcept
+{
+    const auto hann = [] (std::size_t i)
+    {
+        const double phase = static_cast<double> (std::min (i, kSize)) / static_cast<double> (kSize);
+        return static_cast<float> (0.5 - 0.5 * std::cos (2.0 * 3.14159265358979323846 * phase));
+    };
+    for (std::size_t i = 0; i < nodes.size(); ++i)
+        nodes[i] = { { hann (i), hann (i + 1) - hann (i) } };
+}
+
+const GrainPitchShifter::WindowTable& GrainPitchShifter::WindowTable::get() noexcept
+{
+    static const WindowTable table; // first used in prepare(), never on the audio thread
+    return table;
+}
+
+void GrainPitchShifter::Voice::park (std::size_t lane) noexcept
+{
+    active[lane] = false;
+    delay[lane] = delayRate[lane] = 0.0;
+    phase[lane] = phaseInc[lane] = 0.0f;
+}
+
 void GrainPitchShifter::Voice::clear() noexcept
 {
-    for (auto& g : grains)
-        g.active = false;
+    for (std::size_t lane = 0; lane < kLanes; ++lane)
+        park (lane);
     samplesToNext = 0.0;
     enabled = false;
 }
 
-void GrainPitchShifter::Voice::spawn (GrainPitchShifter& owner) noexcept
+void GrainPitchShifter::retireGrains (Voice& voice) noexcept
+{
+    for (std::size_t lane = 0; lane < kLanes; ++lane)
+        if (voice.phase[lane] >= 1.0f)
+            voice.park (lane);
+}
+
+void GrainPitchShifter::spawn (Voice& voice) noexcept
 {
     // Pick a free slot; if all are busy (only possible with extreme jitter) steal the grain
     // closest to its end, where the window is near zero.
-    Grain* slot = nullptr;
+    std::size_t slot = 0;
     float latestPhase = -1.0f;
-    for (auto& g : grains)
+    for (std::size_t lane = 0; lane < kLanes; ++lane)
     {
-        if (! g.active)
+        if (! voice.active[lane])
         {
-            slot = &g;
+            slot = lane;
             break;
         }
-        if (g.phase > latestPhase)
+        if (voice.phase[lane] > latestPhase)
         {
-            latestPhase = g.phase;
-            slot = &g;
+            latestPhase = voice.phase[lane];
+            slot = lane;
         }
     }
 
-    auto& rng = owner.rng;
-    const double length = owner.baseGrainSamples * (1.0 + kGrainJitter * static_cast<double> (rng.nextBipolar()));
-    const double offset = owner.minDelaySamples + owner.offsetJitterSamples * static_cast<double> (rng.nextFloat());
-    const auto r = static_cast<double> (ratio);
+    const double length = baseGrainSamples * (1.0 + kGrainJitter * static_cast<double> (rng.nextBipolar()));
+    const double offset = minDelaySamples + offsetJitterSamples * static_cast<double> (rng.nextFloat());
+    const auto r = static_cast<double> (voice.ratio);
 
-    Grain& g = *slot;
-    if (owner.reverse)
+    if (reverse)
     {
         // Read backwards: the read head recedes from the write head at (1 + r) samples/sample.
-        g.delay = offset;
-        g.delayRate = 1.0 + r;
+        voice.delay[slot] = offset;
+        voice.delayRate[slot] = 1.0 + r;
     }
     else
     {
         // Forward: delay shrinks by (r - 1) per sample when shifting up, grows when shifting down.
-        g.delay = offset + std::max (0.0, (r - 1.0) * length);
-        g.delayRate = 1.0 - r;
+        voice.delay[slot] = offset + std::max (0.0, (r - 1.0) * length);
+        voice.delayRate[slot] = 1.0 - r;
     }
-    g.phase = 0.0f;
-    g.phaseInc = static_cast<float> (1.0 / length);
-    g.active = true;
+    voice.phase[slot] = 0.0f;
+    voice.phaseInc[slot] = static_cast<float> (1.0 / length);
+    voice.active[slot] = true;
 
     // Next grain after ~half this grain's length (±20 %): the average window overlap stays at
     // unity gain while the exact spawn times remain irregular.
-    samplesToNext += 0.5 * length * (1.0 + 0.2 * static_cast<double> (rng.nextBipolar()));
-}
-
-float GrainPitchShifter::Voice::render (GrainPitchShifter& owner) noexcept
-{
-    if (! enabled)
-    {
-        for (auto& g : grains)
-            g.active = false;
-        samplesToNext = 0.0;
-        enabled = true;
-    }
-
-    samplesToNext -= 1.0;
-    if (samplesToNext <= 0.0)
-        spawn (owner);
-
-    float out = 0.0f;
-    for (auto& g : grains)
-    {
-        if (! g.active)
-            continue;
-
-        out += owner.window (g.phase) * owner.line.tap (static_cast<float> (g.delay));
-
-        g.delay += g.delayRate;
-        g.phase += g.phaseInc;
-        if (g.phase >= 1.0f)
-            g.active = false;
-    }
-    return out;
+    voice.samplesToNext += 0.5 * length * (1.0 + 0.2 * static_cast<double> (rng.nextBipolar()));
 }
 
 } // namespace ab::dsp

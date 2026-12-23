@@ -29,7 +29,7 @@ input ─┬──────────────────────�
   conmutador de modos avanzan una vez por muestra. Por eso la salida es idéntica bit a bit con
   cualquier partición en bloques (test 8: bloques de 1, 7, 64, 513 y 4096 muestras → diferencia 0).
 
-## 2. DiffuserNetwork (`DiffuserNetwork.*`, `ModulatedAllpass.h`, `ModulatedDelay.h`)
+## 2. DiffuserNetwork (`DiffuserNetwork.*`, `RandomLfo.h`)
 
 Cada canal es una cascada de N allpass de Schroeder en su forma de una sola línea de retardo:
 
@@ -49,9 +49,14 @@ y[n] = −g · v[n] + v[n−D]          H(z) = (z^−D − g) / (1 − g z^−D)
 - **Retardo fraccional con Lagrange de 3er orden** (4 puntos). Se descartó la interpolación lineal:
   dentro de un lazo largo actúa como un low-pass modulado que apaga la cola en cada pasada.
   Retardo mínimo legal: 2 muestras.
-- **Buffers potencia de 2 con máscara**, prealocados en `prepare()` para el modo más largo, Size
-  100 %, la profundidad máxima de modulación y la frecuencia de muestreo actual.
-- **Modulación**: un `RandomLfo` por etapa y canal (hasta 24 LFOs). Es ruido aleatorio interpolado
+- **Buffers potencia de 2 con máscara**, prealocados en un solo bloque en `prepare()`. Cada línea
+  tiene el tamaño que necesita su etapa (Size 100 %, modulación máxima, frecuencia de muestreo
+  actual) y repite sus 3 primeras muestras al final, de modo que los 4 puntos de Lagrange se leen
+  siempre contiguos.
+- **Cálculo de 4 en 4** (§8): las salidas retardadas `v[n−D]` no dependen de la entrada actual
+  (D ≥ 2), así que LFO, retardo e interpolación se calculan para 4 líneas a la vez; sólo la cadena
+  de allpass es secuencial.
+- **Modulación**: un LFO por etapa y canal (hasta 24, en un `RandomLfoBank`). Es ruido aleatorio interpolado
   con spline Catmull-Rom, no un seno; cada LFO tiene una tasa fija aleatoria entre 0,8× y 1,25× de
   Mod Rate. La profundidad es constante en muestras (0–64 @ 48 kHz, escalada por la frecuencia de
   muestreo); su efecto audible crece con Diffusion porque la señal recircula dentro de cada allpass.
@@ -82,7 +87,7 @@ para una imagen envolvente.
 
 **Cambio de modo en vivo**: el modo altera el número de etapas y todas las longitudes, así que no
 se puede interpolar. Se hace un *duck* del wet de 25 ms → se reconfigura y se limpian las líneas →
-fade-in de 25 ms. El seco no se interrumpe. (Alternativa descartada: dos redes en paralelo con
+fade-in de 25 ms. El seco no se interrumpe. Sólo se limpia la memoria de las líneas del modo nuevo. (Alternativa descartada: dos redes en paralelo con
 crossfade, el doble de CPU y memoria.)
 
 ## 3. GrainPitchShifter (`GrainPitchShifter.*`)
@@ -91,7 +96,9 @@ Pitch shifter de "cabezal giratorio" mejorado, dentro del lazo:
 
 - Una línea de entrada por canal compartida por **dos voces de granos**: A lee a `2^(st/12)` y B a
   `2^(−st/12)` (modos Dual).
-- Hasta 4 granos solapados por voz, ventana **Hann** (tabla de 1024 puntos interpolada).
+- Hasta 4 granos solapados por voz, ventana **Hann** (tabla de 1024 puntos interpolada,
+  de sólo lectura y compartida). Los 4 granos se leen a la vez; un carril libre queda aparcado en la
+  fase 0, donde la ventana vale exactamente 0.
 - Grano base de **60 ms** con **jitter de ±25 %** en el tamaño, separación entre granos ≈ L/2 ± 20 %
   y desplazamiento de lectura aleatorio de hasta 10 ms. Romper la periodicidad evita el comb
   filtering de los shifters de dos cabezales y produce bandas laterales ruidosas que suenan a
@@ -134,7 +141,8 @@ Orden dentro del lazo: **Low Cut → High Cut → Color**.
   (Zavalishin/Simper) de 12 dB/oct, Butterworth (Q = 0,707). Se eligieron frente a biquads en
   forma directa porque siguen estables y sin artefactos cuando se barre la frecuencia mientras la
   cola suena. Las frecuencias se suavizan 50 ms en el dominio logarítmico y los coeficientes sólo
-  se recalculan mientras se deslizan. El corte se limita a 0,45·fs.
+  se recalculan mientras se deslizan, siempre en `double`. El corte se limita a 0,45·fs. L y R
+  comparten coeficientes y se filtran juntos en dos carriles SIMD.
 - **Color**:
   - *Bright*: ancho de banda completo; sólo limita High Cut.
   - *Dark*: Butterworth de **8º orden** (4 secciones SVF con Q = 0,510 / 0,601 / 0,900 / 2,563)
@@ -180,22 +188,39 @@ también de punta a punta con un impulso). Ganancias suavizadas 30 ms.
 - `getTailLengthSeconds()` estima el tiempo hasta −90 dB a partir de Feedback, Size, Diffusion y
   modo (1–60 s; 120 s con Feedback ≥ 99 %) para que el render y *Smart Disable* de FL Studio no
   corten la cola.
-- Sin estado global mutable: cada instancia tiene sus PRNG, tablas y buffers (FL procesa
+- Sin estado global mutable: cada instancia tiene sus PRNG y buffers; sólo comparten la tabla Hann, constante (FL procesa
   instancias en paralelo en varios hilos).
 - Parámetros con `ParameterID` versionado (versión 1); los IDs y su orden no deben cambiar nunca.
 
 ## 8. Rendimiento
 
-Medido con `ab_render` (Release, un núcleo, 48 kHz):
+Medido con `ab_bench` (Release, GCC, un núcleo de un Xeon de servidor, 48 kHz). "Referencia" es el
+motor anterior a la optimización, congelado en `tests/reference/`:
 
-| Configuración | CPU |
-|---|---|
-| Por defecto (Medium, Single) | ~1,2 % |
-| Big + Dual + Dark + Feedback 100 % | ~2,2 % |
-| Mono + Dual Reverse + Dark + modulación máxima | ~2,5 % |
-| Peor caso con bloques de 1 muestra | ~2,3 % |
+| Configuración | Referencia | Actual |
+|---|---|---|
+| Por defecto (Medium, Single) | 0,92 % | 0,44 % |
+| Big + Dual + Dark + Feedback 100 % | 1,30 % | 0,66 % |
+| Mono + Dual Reverse + Dark + modulación máxima | 1,48 % | 0,73 % |
+| Small + Pitch Bypass | 0,57 % | 0,28 % |
+| Por defecto, bloques de 1 muestra | 1,25 % | 0,56 % |
+| Por defecto a 96 kHz | 2,27 % | 1,00 % |
 
-A 192 kHz el coste escala aproximadamente con la frecuencia de muestreo (≈ 5–8 %).
+Memoria del motor: 0,89 → 0,71 MB a 48 kHz; 3,51 → 2,82 MB a 192 kHz.
+
+De dónde sale la mejora, sin tocar el algoritmo:
+
+- `Simd.h`: cuatro `float` en SSE2, NEON o C++ escalar, con las operaciones **en el mismo orden** que
+  el código escalar original. No hay aproximaciones, `-ffast-math` ni FMA explícito.
+- `setParameters()` sólo recalcula (`pow`, `exp2`, `log`, `cos`) lo que ha cambiado.
+- Si ningún control se mueve, `process()` usa un bucle con los controles fuera de él
+  (`processLoop<true>`); si alguno se mueve, avanza todos los suavizadores por muestra como siempre.
+
+**Criterio de equivalencia** (`tests/NullTests.cpp`): en x86-64 la salida es idéntica bit a bit a la
+referencia en todos los modos, frecuencias de muestreo, tamaños de bloque y bajo automatización
+aleatoria. En ARM64 el compilador puede fusionar multiplicación y suma de forma distinta en cada
+versión, así que ahí se exige un residuo menor de −90 dBFS. Si un cambio futuro altera el sonido a
+propósito, hay que actualizar también `tests/reference/`.
 
 ## 9. Herramientas de análisis
 

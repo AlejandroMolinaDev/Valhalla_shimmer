@@ -513,6 +513,25 @@ TEST_CASE ("GUI: user presets save, appear in the menu, reload and can be replac
     manager.refresh();
 }
 
+TEST_CASE ("GUI: a user preset named like a factory one stays selected", "[gui][presets]")
+{
+    Gui gui;
+    auto& manager = gui.proc.getPresetManager();
+    const juce::String name = "Octave Halo"; // factory preset 0
+    const auto file = PresetManager::getUserPresetFolder().getChildFile (name + ".xml");
+    if (file.exists())
+        SKIP ("a real user preset has this name");
+
+    REQUIRE (manager.saveUserPreset (name));
+    const int saved = manager.getCurrentIndex();
+    file.deleteFile();
+    CHECK (saved >= manager.getNumFactoryPresets());
+
+    REQUIRE (manager.loadPreset (0));
+    CHECK (manager.getCurrentIndex() == 0);
+    manager.refresh();
+}
+
 // =============================================================================================
 // Visualizer, rendering, layout
 // =============================================================================================

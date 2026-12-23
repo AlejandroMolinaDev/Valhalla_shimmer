@@ -23,15 +23,15 @@ namespace
     }
 } // namespace
 
-void SvfTpt::setCoefficients (double cutoffHz, double sampleRate, double q) noexcept
+void StereoSvf::setCoefficients (double cutoffHz, double sampleRate, double q) noexcept
 {
     const double g = std::tan (kPi * clampCutoff (cutoffHz, sampleRate) / sampleRate);
     const double kk = 1.0 / q;
     const double aa1 = 1.0 / (1.0 + g * (g + kk));
-    k = static_cast<float> (kk);
-    a1 = static_cast<float> (aa1);
-    a2 = static_cast<float> (g * aa1);
-    a3 = static_cast<float> (g * g * aa1);
+    k = Float4::all (static_cast<float> (kk));
+    a1 = Float4::all (static_cast<float> (aa1));
+    a2 = Float4::all (static_cast<float> (g * aa1));
+    a3 = Float4::all (static_cast<float> (g * g * aa1));
 }
 
 // =============================================================================================
@@ -48,12 +48,10 @@ void LoopFilters::prepare (double newSampleRate) noexcept
 
 void LoopFilters::reset() noexcept
 {
-    lowCutL.reset();
-    lowCutR.reset();
-    highCutL.reset();
-    highCutR.reset();
-    for (auto& f : darkL) f.reset();
-    for (auto& f : darkR) f.reset();
+    lowCut.reset();
+    highCut.reset();
+    for (auto& f : darkSections)
+        f.reset();
 }
 
 void LoopFilters::snap() noexcept
@@ -69,24 +67,19 @@ void LoopFilters::setDarkCutoff (float hz) noexcept
 {
     darkCutoffHz = hz;
     for (std::size_t i = 0; i < kDarkSections; ++i)
-    {
-        darkL[i].setCoefficients (static_cast<double> (hz), sampleRate, kDarkQs[i]);
-        darkR[i].setCoefficients (static_cast<double> (hz), sampleRate, kDarkQs[i]);
-    }
+        darkSections[i].setCoefficients (static_cast<double> (hz), sampleRate, kDarkQs[i]);
 }
 
 void LoopFilters::updateLowCut (float logHz) noexcept
 {
     const auto hz = std::exp (static_cast<double> (logHz));
-    lowCutL.setCoefficients (hz, sampleRate, kButterworthQ);
-    lowCutR.setCoefficients (hz, sampleRate, kButterworthQ);
+    lowCut.setCoefficients (hz, sampleRate, kButterworthQ);
 }
 
 void LoopFilters::updateHighCut (float logHz) noexcept
 {
     const auto hz = std::exp (static_cast<double> (logHz));
-    highCutL.setCoefficients (hz, sampleRate, kButterworthQ);
-    highCutR.setCoefficients (hz, sampleRate, kButterworthQ);
+    highCut.setCoefficients (hz, sampleRate, kButterworthQ);
 }
 
 } // namespace ab::dsp

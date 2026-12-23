@@ -1,5 +1,10 @@
 #pragma once
 
+#include <array>
+#include <atomic>
+#include <memory>
+#include <vector>
+
 #include <juce_audio_processors/juce_audio_processors.h>
 
 /** Factory presets (embedded XML) + user presets (Documents/Aurora Bloom/Presets) + A/B slots.
@@ -42,7 +47,6 @@ public:
     /** True once a parameter changed after the last preset load. */
     bool isModified() const noexcept { return modified.load(); }
     void markModified() noexcept { modified = true; }
-    void clearModified() noexcept { modified = false; }
 
     // --- Factory presets as host programs (FL Studio preset menu, AU factory presets) ------------
     // Built once in the constructor and never modified, so hosts may query them from any thread.
@@ -63,6 +67,7 @@ public:
 
 private:
     juce::AudioProcessorValueTreeState& apvts;
+    void loadFactoryPresets();
     void setCurrentName (const juce::String& name);
 
     std::vector<Preset> presets;

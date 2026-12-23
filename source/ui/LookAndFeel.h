@@ -19,7 +19,6 @@ namespace palette
     inline const juce::Colour auroraCyan { 0xff4cc9f0 };
     inline const juce::Colour auroraViolet { 0xff8b6cff };
     inline const juce::Colour knobBody { 0xff18213f };
-    inline const juce::Colour knobBodyHighlight { 0xff26325c };
     inline const juce::Colour track { 0x24ffffff };
     inline const juce::Colour focus { 0xff4cc9f0 };
 } // namespace palette

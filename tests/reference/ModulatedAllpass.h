@@ -2,7 +2,7 @@
 
 #include "ModulatedDelay.h"
 
-namespace ab::dsp
+namespace ab::refdsp
 {
 
 /** Schroeder allpass with a modulated, fractional delay, in its single-delay-line form:
@@ -32,4 +32,4 @@ private:
     ModulatedDelay line;
 };
 
-} // namespace ab::dsp
+} // namespace ab::refdsp

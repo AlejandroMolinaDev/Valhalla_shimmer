@@ -1,6 +1,10 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
+
+#include "Simd.h"
 
 namespace ab::dsp
 {
@@ -33,56 +37,78 @@ private:
     std::uint32_t state = 1;
 };
 
-/** Smoothed random LFO: a new random breakpoint per period, interpolated with a Catmull-Rom
-    (cubic Hermite) spline. Unlike a sine it never repeats, so dozens of these with slightly
-    different rates break up standing waves and metallic ringing in the diffuser network.
-    The phase accumulator is double precision (tiny increments at 0.01 Hz / 192 kHz). */
-class RandomLfo
+/** Bank of smoothed random LFOs: each one draws a new random breakpoint per period and
+    interpolates with a Catmull-Rom (cubic Hermite) spline. Unlike sines they never repeat, so
+    dozens of these with slightly different rates break up standing waves and metallic ringing in
+    the diffuser network. The phase accumulators are double precision (tiny increments at
+    0.01 Hz / 192 kHz). The spline coefficients only change once per period and are kept. */
+template <std::size_t numLfos>
+class RandomLfoBank
 {
 public:
-    void prepare (double sampleRate, std::uint32_t seed, float rateFactor) noexcept
+    static_assert (numLfos % 4 == 0);
+
+    void setSampleRate (double sampleRate) noexcept { invSampleRate = 1.0 / sampleRate; }
+
+    /** Restarts one LFO. Call setRate() afterwards. */
+    void restart (std::size_t i, std::uint32_t seed, float rateFactor) noexcept
     {
-        invSampleRate = 1.0 / sampleRate;
-        factor = rateFactor;
-        rng.setSeed (seed);
-        p0 = rng.nextBipolar();
-        p1 = rng.nextBipolar();
-        p2 = rng.nextBipolar();
-        p3 = rng.nextBipolar();
-        phase = static_cast<double> (rng.nextFloat()); // random start phase
-        setRate (1.0f);
+        factor[i] = rateFactor;
+        rng[i].setSeed (seed);
+        for (auto& p : points[i])
+            p = rng[i].nextBipolar();
+        phase[i] = static_cast<double> (rng[i].nextFloat()); // random start phase
+        updateSpline (i);
     }
 
     void setRate (float rateHz) noexcept
     {
-        increment = static_cast<double> (rateHz * factor) * invSampleRate;
+        for (std::size_t i = 0; i < numLfos; ++i)
+            increment[i] = static_cast<double> (rateHz * factor[i]) * invSampleRate;
     }
 
-    float next() noexcept
+    /** Advances LFOs first .. first + 3 (first is a multiple of four) by one sample. */
+    Float4 next4 (std::size_t first) noexcept
     {
-        phase += increment;
-        if (phase >= 1.0)
-        {
-            phase -= 1.0;
-            p0 = p1;
-            p1 = p2;
-            p2 = p3;
-            p3 = rng.nextBipolar();
-        }
+        addInPlace4 (&phase[first], &increment[first]);
+        if (anyAtLeastOne4 (&phase[first]))
+            nextPeriod (first);
 
-        const auto t = static_cast<float> (phase);
-        // Catmull-Rom between p1 and p2.
-        const float a = -0.5f * p0 + 1.5f * p1 - 1.5f * p2 + 0.5f * p3;
-        const float b = p0 - 2.5f * p1 + 2.0f * p2 - 0.5f * p3;
-        const float c = -0.5f * p0 + 0.5f * p2;
-        return ((a * t + b) * t + c) * t + p1;
+        const Float4 t = Float4::fromDoubles (&phase[first]);
+        return ((Float4::load (&a[first]) * t + Float4::load (&b[first])) * t + Float4::load (&c[first])) * t
+             + Float4::load (&d[first]);
     }
 
 private:
-    FastRandom rng;
-    double phase = 0.0, increment = 0.0, invSampleRate = 1.0 / 48000.0;
-    float factor = 1.0f;
-    float p0 = 0.0f, p1 = 0.0f, p2 = 0.0f, p3 = 0.0f;
+    void nextPeriod (std::size_t first) noexcept
+    {
+        for (std::size_t i = first; i < first + 4; ++i)
+        {
+            if (phase[i] < 1.0)
+                continue;
+            phase[i] -= 1.0;
+            auto& p = points[i];
+            p = { p[1], p[2], p[3], rng[i].nextBipolar() };
+            updateSpline (i);
+        }
+    }
+
+    void updateSpline (std::size_t i) noexcept
+    {
+        // Catmull-Rom between p[1] and p[2].
+        const auto& p = points[i];
+        a[i] = -0.5f * p[0] + 1.5f * p[1] - 1.5f * p[2] + 0.5f * p[3];
+        b[i] = p[0] - 2.5f * p[1] + 2.0f * p[2] - 0.5f * p[3];
+        c[i] = -0.5f * p[0] + 0.5f * p[2];
+        d[i] = p[1];
+    }
+
+    alignas (16) std::array<double, numLfos> phase {}, increment {};
+    alignas (16) std::array<float, numLfos> a {}, b {}, c {}, d {};
+    std::array<std::array<float, 4>, numLfos> points {};
+    std::array<FastRandom, numLfos> rng;
+    std::array<float, numLfos> factor {};
+    double invSampleRate = 1.0 / 48000.0;
 };
 
 } // namespace ab::dsp

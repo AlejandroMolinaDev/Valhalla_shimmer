@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <vector>
 
-namespace ab::dsp
+namespace ab::refdsp
 {
 
 /** Power-of-two circular buffer with fractional reads using 3rd-order Lagrange interpolation.
@@ -87,4 +87,4 @@ private:
     float maxDelay = 0.0f;
 };
 
-} // namespace ab::dsp
+} // namespace ab::refdsp

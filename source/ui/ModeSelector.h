@@ -28,7 +28,6 @@ private:
     juce::Label titleLabel;
     juce::ComboBox box;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> attachment;
-    juce::StringArray options;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ModeSelector)
 };

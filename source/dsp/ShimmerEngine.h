@@ -132,9 +132,29 @@ public:
 private:
     void applyMode (ReverbMode newMode) noexcept;
     void clearLoopState() noexcept;
+    void updateMix() noexcept;
     void updateModulation() noexcept;
     void updatePitchMode() noexcept;
     void updateFilters() noexcept;
+
+    /** Every smoothed control value for one sample. */
+    struct Controls
+    {
+        float active; // 1 = running, 0 = bypassed
+        float feedback, size, diffusion, modDepth;
+        float pitchThru, voiceA, voiceB;
+        bool useA, useB;
+        float dry, wet;
+    };
+
+    struct Meters { float wetL = 0.0f, wetR = 0.0f, input = 0.0f; }; // sums of squares
+
+    /** True when no control is moving, so one Controls value holds for the whole block. */
+    bool isSteady() const noexcept;
+    Controls currentControls() const noexcept;
+    Controls nextControls() noexcept;
+    template <bool steady>
+    void processLoop (float* left, float* right, int numSamples, Meters& sums) noexcept;
 
     double sampleRate = 48000.0;
     bool prepared = false;
@@ -155,6 +175,8 @@ private:
     float duckStep = 0.0f;
     bool monoInput = false;
     float crossCos = 1.0f, crossSin = 0.0f;
+
+    float modulationRateHz = 0.0f; // rate the LFOs are running at
 
     float fbL = 0.0f, fbR = 0.0f;
     DcBlocker dcL, dcR;

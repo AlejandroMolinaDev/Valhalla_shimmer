@@ -22,6 +22,7 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void lookAndFeelChanged() override { background = {}; }
 
 private:
     struct Group
@@ -31,6 +32,7 @@ private:
         int numKnobs;
     };
 
+    void paintBackground (juce::Graphics&);
     void paintLogo (juce::Graphics&, juce::Rectangle<float> area);
     void paintCaptions (juce::Graphics&);
 
@@ -41,6 +43,10 @@ private:
     std::array<ab::ui::Knob*, 9> knobs;
     std::vector<Group> groups;
     juce::Rectangle<int> knobRow;
+
+    // Static artwork rendered at the physical pixel resolution it is shown at.
+    juce::Image background;
+    float backgroundScale = 0.0f;
 
     ab::ui::ModeSelector reverbMode, pitchMode, colorMode;
 

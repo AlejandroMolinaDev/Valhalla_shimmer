@@ -2,52 +2,55 @@
 
 #include <array>
 #include <cmath>
+#include <cstddef>
 
+#include "Simd.h"
 #include "Smoothers.h"
 
 namespace ab::dsp
 {
 
-/** 2nd-order topology-preserving-transform state-variable filter (Zavalishin / Simper).
+/** 2nd-order topology-preserving-transform state-variable filter (Zavalishin / Simper) for a
+    stereo pair: left and right share the coefficients and run in two lanes.
     Unlike direct-form biquads it stays well behaved when its cutoff is modulated, which
     matters because Low Cut and High Cut are swept by the user while the loop rings. */
-class SvfTpt
+class StereoSvf
 {
 public:
     void setCoefficients (double cutoffHz, double sampleRate, double q) noexcept;
-    void reset() noexcept { ic1 = ic2 = 0.0f; }
+    void reset() noexcept { ic1 = ic2 = Float4::all (0.0f); }
 
-    float lowpass (float x) noexcept
+    Float4 lowpass (Float4 x) noexcept
     {
-        float low = 0.0f, band = 0.0f;
+        Float4 low, band;
         tick (x, low, band);
         return low;
     }
 
-    float highpass (float x) noexcept
+    Float4 highpass (Float4 x) noexcept
     {
-        float low = 0.0f, band = 0.0f;
+        Float4 low, band;
         tick (x, low, band);
         return x - k * band - low;
     }
 
 private:
-    void tick (float x, float& low, float& band) noexcept
+    void tick (Float4 x, Float4& low, Float4& band) noexcept
     {
-        const float v3 = x - ic2;
-        const float v1 = a1 * ic1 + a2 * v3;
-        const float v2 = ic2 + a2 * ic1 + a3 * v3;
-        ic1 = 2.0f * v1 - ic1;
-        ic2 = 2.0f * v2 - ic2;
+        const Float4 v3 = x - ic2;
+        const Float4 v1 = a1 * ic1 + a2 * v3;
+        const Float4 v2 = ic2 + a2 * ic1 + a3 * v3;
+        ic1 = (v1 + v1) - ic1;
+        ic2 = (v2 + v2) - ic2;
         low = v2;
         band = v1;
     }
 
-    float k = 1.41421356f, a1 = 1.0f, a2 = 0.0f, a3 = 0.0f;
-    float ic1 = 0.0f, ic2 = 0.0f;
+    Float4 k = Float4::all (1.41421356f), a1 = Float4::all (1.0f), a2 = Float4::all (0.0f), a3 = Float4::all (0.0f);
+    Float4 ic1 = Float4::all (0.0f), ic2 = Float4::all (0.0f);
 };
 
-/** In-loop filtering for one channel pair:
+/** In-loop filtering for one channel pair (lanes 0 and 1):
 
         LowCut (12 dB/oct high-pass) -> HighCut (12 dB/oct low-pass) -> Color
 
@@ -70,41 +73,32 @@ public:
     /** Jump all smoothers to their targets (after reset / prepare). */
     void snap() noexcept;
 
-    void process (float& left, float& right) noexcept
+    Float4 process (Float4 in) noexcept
     {
         if (lowCutLog.isSmoothing())
             updateLowCut (lowCutLog.next());
         if (highCutLog.isSmoothing())
             updateHighCut (highCutLog.next());
 
-        float l = highCutL.lowpass (lowCutL.highpass (left));
-        float r = highCutR.lowpass (lowCutR.highpass (right));
+        const Float4 bright = highCut.lowpass (lowCut.highpass (in));
 
         const float dark = darkMix.next();
         if (dark > 0.0f || darkMix.getTarget() > 0.0f)
         {
             if (! darkActive)
             {
-                for (auto& f : darkL) f.reset();
-                for (auto& f : darkR) f.reset();
+                for (auto& f : darkSections)
+                    f.reset();
                 darkActive = true;
             }
-            float dl = l, dr = r;
-            for (std::size_t i = 0; i < kDarkSections; ++i)
-            {
-                dl = darkL[i].lowpass (dl);
-                dr = darkR[i].lowpass (dr);
-            }
-            l += dark * (dl - l);
-            r += dark * (dr - r);
-        }
-        else
-        {
-            darkActive = false;
+            Float4 filtered = bright;
+            for (auto& f : darkSections)
+                filtered = f.lowpass (filtered);
+            return bright + Float4::all (dark) * (filtered - bright);
         }
 
-        left = l;
-        right = r;
+        darkActive = false;
+        return bright;
     }
 
 private:
@@ -114,8 +108,8 @@ private:
     void updateHighCut (float logHz) noexcept;
 
     double sampleRate = 48000.0;
-    SvfTpt lowCutL, lowCutR, highCutL, highCutR;
-    std::array<SvfTpt, kDarkSections> darkL, darkR;
+    StereoSvf lowCut, highCut;
+    std::array<StereoSvf, kDarkSections> darkSections;
     LinearSmoother lowCutLog, highCutLog, darkMix;
     float darkCutoffHz = 10000.0f;
     bool darkActive = false;

@@ -21,10 +21,43 @@ ab_set_strict_warnings(DspTests)
 catch_discover_tests(DspTests DISCOVERY_MODE PRE_TEST)
 
 # ---------------------------------------------------------------------------
+# Frozen copy of the engine (namespace ab::refdsp): reference for NullTests and ab_bench
+# ---------------------------------------------------------------------------
+add_library(AuroraBloomRefDSP STATIC
+    reference/DiffuserNetwork.cpp
+    reference/GrainPitchShifter.cpp
+    reference/LoopFilters.cpp
+    reference/ShimmerEngine.cpp)
+
+target_compile_features(AuroraBloomRefDSP PUBLIC cxx_std_20)
+ab_set_strict_warnings(AuroraBloomRefDSP)
+
+# Current engine vs reference, plus the audio-thread allocation check
+add_executable(NullTests
+    AllocationCounter.h
+    AllocationCounter.cpp
+    EngineConversion.h
+    NullTests.cpp)
+
+target_link_libraries(NullTests PRIVATE AuroraBloomDSP AuroraBloomRefDSP Catch2::Catch2WithMain)
+ab_set_strict_warnings(NullTests)
+catch_discover_tests(NullTests DISCOVERY_MODE PRE_TEST)
+
+# CPU benchmark (run by hand, not a test)
+add_executable(ab_bench
+    EngineConversion.h
+    Benchmark.cpp)
+target_link_libraries(ab_bench PRIVATE AuroraBloomDSP AuroraBloomRefDSP)
+ab_set_strict_warnings(ab_bench)
+
+# ---------------------------------------------------------------------------
 # Plugin-level tests (link the JUCE shared code of the plugin)
 # ---------------------------------------------------------------------------
 add_executable(PluginTests
     PluginTestHelpers.h
+    AllocationCounter.h
+    AllocationCounter.cpp
+    RealtimeSafetyTests.cpp
     PluginTests.cpp
     KnobAudioTests.cpp
     EditorTests.cpp)

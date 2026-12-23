@@ -1,7 +1,5 @@
 #include "PresetBar.h"
 
-#include "LookAndFeel.h"
-
 namespace ab::ui
 {
 
@@ -57,6 +55,7 @@ PresetBar::PresetBar (PresetManager& manager) : presets (manager)
 PresetBar::~PresetBar()
 {
     presets.removeChangeListener (this);
+    saveDialog.deleteAndZero(); // never leave it open once the editor is gone
 }
 
 void PresetBar::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -160,6 +159,7 @@ void PresetBar::showSaveDialog()
 {
     auto* window = new juce::AlertWindow ("Save preset", "Name of the new user preset:",
                                           juce::MessageBoxIconType::NoIcon, this);
+    saveDialog = window;
     window->addTextEditor ("name", presets.getCurrentName() == "Init" ? juce::String ("My Preset")
                                                                       : presets.getCurrentName());
     window->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));

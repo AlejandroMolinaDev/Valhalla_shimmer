@@ -46,6 +46,10 @@ add_library(AuroraBloomDSP STATIC
 target_include_directories(AuroraBloomDSP PUBLIC source)
 target_compile_features(AuroraBloomDSP PUBLIC cxx_std_20)
 ab_set_strict_warnings(AuroraBloomDSP)
+if(MSVC)
+    # C4324: padding around the 16-byte aligned SIMD members is intended.
+    target_compile_options(AuroraBloomDSP PUBLIC /wd4324)
+endif()
 
 # ---------------------------------------------------------------------------
 # Embedded resources: fonts (OFL) and factory presets
