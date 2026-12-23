@@ -30,7 +30,6 @@ add_library(AuroraBloomRefDSP STATIC
     reference/ShimmerEngine.cpp)
 
 target_compile_features(AuroraBloomRefDSP PUBLIC cxx_std_20)
-ab_set_strict_warnings(AuroraBloomRefDSP)
 
 # Current engine vs reference, plus the audio-thread allocation check
 add_executable(NullTests

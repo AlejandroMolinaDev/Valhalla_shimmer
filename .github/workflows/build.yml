@@ -86,7 +86,10 @@ jobs:
         shell: bash
         run: |
           curl -sSfL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/${PLUGINVAL_VERSION}/${{ matrix.pluginval_zip }}"
-          mkdir -p pluginval && unzip -q pluginval.zip -d pluginval
+          mkdir -p pluginval
+          # The Windows runner image may not include unzip.
+          if command -v unzip > /dev/null; then unzip -q pluginval.zip -d pluginval
+          else (cd pluginval && cmake -E tar xf ../pluginval.zip); fi
 
       - name: pluginval (VST3, strictness 10)
         shell: bash
